@@ -1,0 +1,5 @@
+[
+  { "name": "Ada Example", "email": "ada@acme.example.com", "phone": "(202) 555-0147", "company": "Acme Example Co", "budget": "8000", "message": "Please send a quote for onboarding." },
+  { "name": "Ben Sample", "email": "ben@example.com", "message": "Just looking around." },
+  { "name": "Cleo Demo", "phone": "+44 20 7946 0958", "company": "Demo Studio", "message": "Can we book a demo?" }
+]

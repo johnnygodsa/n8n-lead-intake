@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lead form (demo)</title>
+<style>
+  body { font: 16px system-ui, sans-serif; max-width: 28rem; margin: 3rem auto; padding: 0 1rem; }
+  label { display: block; margin-top: .75rem; }
+  input, textarea, button { font: inherit; width: 100%; box-sizing: border-box; padding: .5rem; }
+  button { margin-top: 1rem; }
+  .trap { position: absolute; left: -9999px; }
+</style>
+<h1>Request a quote</h1>
+<form id="lead">
+  <label>Name <input name="name" required></label>
+  <label>Email <input name="email" type="email"></label>
+  <label>Phone <input name="phone"></label>
+  <label>Company <input name="company"></label>
+  <label>Budget (USD) <input name="budget" inputmode="numeric"></label>
+  <label>Message <textarea name="message" rows="4"></textarea></label>
+  <label class="trap" aria-hidden="true">Leave empty <input name="company_website" tabindex="-1" autocomplete="off"></label>
+  <button>Send</button>
+</form>
+<p id="result" role="status"></p>
+<script>
+  const form = document.getElementById('lead');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const response = await fetch('/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(Object.fromEntries(new FormData(form))),
+    });
+    const body = await response.json();
+    document.getElementById('result').textContent = `HTTP ${response.status}: ${body.errors?.join(', ') ?? body.status}`;
+  });
+</script>
+</html>

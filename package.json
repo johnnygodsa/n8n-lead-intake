@@ -1,0 +1,16 @@
+{
+  "name": "n8n-lead-intake",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "johnnygodsa",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/build.mjs --check",
+    "test": "node --test test/*.test.mjs",
+    "demo": "node demo/mock-server.mjs",
+    "send": "node demo/send.mjs"
+  }
+}

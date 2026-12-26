@@ -1,0 +1,270 @@
+{
+  "id": "leadFollowUp",
+  "name": "Lead follow-up",
+  "nodes": [
+    {
+      "id": "every-day",
+      "name": "Every day",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -100
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-now",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "config",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const config = {\n  \"defaultCountryCode\": \"1\",\n  \"honeypotField\": \"company_website\",\n  \"followUpDays\": 3,\n  \"notifyChannel\": \"slack\",\n  \"notifyEmailTo\": \"sales@example.com\",\n  \"notifyEmailFrom\": \"leads@example.com\",\n  \"llm\": {\n    \"enabled\": false,\n    \"url\": \"https://api.openai.com/v1/chat/completions\",\n    \"model\": \"gpt-4o-mini\"\n  },\n  \"scoring\": {\n    \"hot\": 60,\n    \"warm\": 30,\n    \"rules\": [\n      {\n        \"field\": \"emailDomain\",\n        \"op\": \"notIn\",\n        \"value\": [\n          \"gmail.com\",\n          \"yahoo.com\",\n          \"outlook.com\",\n          \"hotmail.com\"\n        ],\n        \"points\": 20\n      },\n      {\n        \"field\": \"phone\",\n        \"op\": \"exists\",\n        \"points\": 15\n      },\n      {\n        \"field\": \"company\",\n        \"op\": \"exists\",\n        \"points\": 15\n      },\n      {\n        \"field\": \"message\",\n        \"op\": \"containsAny\",\n        \"value\": [\n          \"quote\",\n          \"pricing\",\n          \"demo\",\n          \"budget\"\n        ],\n        \"points\": 30\n      },\n      {\n        \"field\": \"budget\",\n        \"op\": \"gte\",\n        \"value\": 5000,\n        \"points\": 20\n      }\n    ]\n  }\n};\n\nreturn [{ json: { ...config, demoApiUrl: $env.DEMO_API_URL || 'http://127.0.0.1:4010' }, binary: $input.first().binary }];\n"
+      }
+    },
+    {
+      "id": "load-leads",
+      "name": "Load leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "operation": "read",
+        "options": {},
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets (replace)"
+        }
+      }
+    },
+    {
+      "id": "build-digest",
+      "name": "Build digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const DAY = 86_400_000;\nconst DONE = ['contacted', 'closed'];\n\nfunction staleLeads(rows, days, now = Date.now()) {\n  return rows\n    .filter((row) => row.id && !DONE.includes(String(row.status).toLowerCase()))\n    .filter((row) => now - Date.parse(row.lastContactedAt || row.createdAt) >= days * DAY)\n    .sort((a, b) => Number(b.score) - Number(a.score));\n}\n\nfunction digest(leads, days) {\n  const lines = leads.slice(0, 20).map((row) => `- ${row.name} (${row.tier}, ${row.score}) ${row.email || row.phone}`);\n  if (leads.length > 20) lines.push(`...and ${leads.length - 20} more`);\n  return [`${leads.length} lead(s) not contacted for ${days}+ days:`, ...lines].join('\\n');\n}\n\n/** Stops user input from creating Slack links or mentions. */\nfunction escapeSlack(text) {\n  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction leadMessage(row) {\n  return [\n    `New ${row.tier} lead (score ${row.score}): ${row.name}${row.company ? ` - ${row.company}` : ''}`,\n    [row.email, row.phone].filter(Boolean).join(' | '),\n    row.message,\n  ].filter(Boolean).join('\\n');\n}\n\nconst config = $('Config').first().json;\nconst items = $input.all().map((item) => item.json);\nconst rows = items[0]?.rows ?? items.filter((row) => row.id);\nconst leads = staleLeads(rows, config.followUpDays);\nreturn leads.length ? [{ json: { count: leads.length, _message: digest(leads, config.followUpDays), _slack: escapeSlack(digest(leads, config.followUpDays)) } }] : [];\n"
+      }
+    },
+    {
+      "id": "email-channel-",
+      "name": "Email channel?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c",
+              "leftValue": "={{ $('Config').first().json.notifyChannel === 'email' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "send-email",
+      "name": "Send email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1320,
+        -100
+      ],
+      "parameters": {
+        "fromEmail": "={{ $('Config').first().json.notifyEmailFrom }}",
+        "toEmail": "={{ $('Config').first().json.notifyEmailTo }}",
+        "subject": "=Leads waiting for follow-up",
+        "emailFormat": "text",
+        "text": "={{ $('Build digest').first().json._message }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_ME",
+          "name": "SMTP (replace)"
+        }
+      }
+    },
+    {
+      "id": "send-slack",
+      "name": "Send Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1320,
+        80
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#leads"
+        },
+        "text": "={{ $('Build digest').first().json._slack }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_ME",
+          "name": "Slack (replace)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every day": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Load leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load leads": {
+      "main": [
+        [
+          {
+            "node": "Build digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build digest": {
+      "main": [
+        [
+          {
+            "node": "Email channel?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email channel?": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "leadErrorHandler"
+  },
+  "pinData": {},
+  "active": false
+}

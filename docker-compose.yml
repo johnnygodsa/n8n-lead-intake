@@ -1,0 +1,35 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.49.9
+    ports:
+      - '127.0.0.1:5678:5678'
+    environment:
+      N8N_DIAGNOSTICS_ENABLED: 'false'
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
+      N8N_TEMPLATES_ENABLED: 'false'
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: 'false'
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      DEMO_API_URL: http://demo:4010
+      LEAD_INTAKE_URL: http://127.0.0.1:5678/webhook/lead-intake
+      LEAD_WEBHOOK_KEY: ${LEAD_WEBHOOK_KEY:?set it in .env}
+      LEAD_HMAC_SECRET: ${LEAD_HMAC_SECRET:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+
+  demo:
+    image: node:24-alpine
+    working_dir: /app
+    command: node demo/mock-server.mjs
+    ports:
+      - '127.0.0.1:4010:4010'
+    environment:
+      HOST: 0.0.0.0
+      LEAD_INTAKE_URL: http://n8n:5678/webhook/lead-intake
+      LEAD_WEBHOOK_KEY: ${LEAD_WEBHOOK_KEY:?set it in .env}
+    volumes:
+      - .:/app
+
+volumes:
+  n8n_data:

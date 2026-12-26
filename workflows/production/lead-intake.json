@@ -1,0 +1,871 @@
+{
+  "id": "leadIntake",
+  "name": "Lead intake",
+  "nodes": [
+    {
+      "id": "load-failed-",
+      "name": "Load failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        990,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c",
+              "leftValue": "={{ $json.error !== undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "note-check",
+      "name": "Note: check",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -140
+      ],
+      "parameters": {
+        "content": "## 1. Verify and clean\nShared key or HMAC, honeypot, email and E.164 phone.",
+        "width": 840,
+        "height": 300,
+        "color": 7
+      }
+    },
+    {
+      "id": "note-score",
+      "name": "Note: score",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        -140
+      ],
+      "parameters": {
+        "content": "## 2. Dedupe and score\nEdit the rules in **Config**. The LLM summary is off by default.",
+        "width": 1040,
+        "height": 300,
+        "color": 7
+      }
+    },
+    {
+      "id": "note-park",
+      "name": "Note: park",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        600
+      ],
+      "parameters": {
+        "content": "## Nothing gets lost\nStore or chat down: answer 202, then the error workflow parks the lead for replay.",
+        "width": 700,
+        "height": 240,
+        "color": 3
+      }
+    },
+    {
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "lead-intake"
+    },
+    {
+      "id": "config",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const config = {\n  \"defaultCountryCode\": \"1\",\n  \"honeypotField\": \"company_website\",\n  \"followUpDays\": 3,\n  \"notifyChannel\": \"slack\",\n  \"notifyEmailTo\": \"sales@example.com\",\n  \"notifyEmailFrom\": \"leads@example.com\",\n  \"llm\": {\n    \"enabled\": false,\n    \"url\": \"https://api.openai.com/v1/chat/completions\",\n    \"model\": \"gpt-4o-mini\"\n  },\n  \"scoring\": {\n    \"hot\": 60,\n    \"warm\": 30,\n    \"rules\": [\n      {\n        \"field\": \"emailDomain\",\n        \"op\": \"notIn\",\n        \"value\": [\n          \"gmail.com\",\n          \"yahoo.com\",\n          \"outlook.com\",\n          \"hotmail.com\"\n        ],\n        \"points\": 20\n      },\n      {\n        \"field\": \"phone\",\n        \"op\": \"exists\",\n        \"points\": 15\n      },\n      {\n        \"field\": \"company\",\n        \"op\": \"exists\",\n        \"points\": 15\n      },\n      {\n        \"field\": \"message\",\n        \"op\": \"containsAny\",\n        \"value\": [\n          \"quote\",\n          \"pricing\",\n          \"demo\",\n          \"budget\"\n        ],\n        \"points\": 30\n      },\n      {\n        \"field\": \"budget\",\n        \"op\": \"gte\",\n        \"value\": 5000,\n        \"points\": 20\n      }\n    ]\n  }\n};\n\nreturn [{ json: { ...config, demoApiUrl: $env.DEMO_API_URL || 'http://127.0.0.1:4010' }, binary: $input.first().binary }];\n"
+      }
+    },
+    {
+      "id": "check-request",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { randomUUID } = require('crypto');\nconst { createHmac, timingSafeEqual } = require('crypto');\n\nconst MAX_SKEW_SECONDS = 300;\n\nfunction safeEqual(a, b) {\n  const x = Buffer.from(String(a));\n  const y = Buffer.from(String(b));\n  return x.length === y.length && timingSafeEqual(x, y);\n}\n\nfunction sign(secret, timestamp, rawBody) {\n  return 'sha256=' + createHmac('sha256', secret).update(`${timestamp}.`).update(rawBody).digest('hex');\n}\n\n/**\n * Accepts either a shared key header or an HMAC signature. Unset secrets never match.\n * @param {{headers: Record<string, string>, rawBody: Buffer|string, key?: string, secret?: string, now?: number}} request\n */\nfunction isAuthorized({ headers, rawBody, key, secret, now = Date.now() }) {\n  if (key && headers['x-lead-key'] && safeEqual(headers['x-lead-key'], key)) return true;\n  const signature = headers['x-lead-signature'];\n  const timestamp = Number(headers['x-lead-timestamp']);\n  if (!secret || !signature || !Number.isFinite(timestamp)) return false;\n  if (Math.abs(now / 1000 - timestamp) > MAX_SKEW_SECONDS) return false;\n  return safeEqual(signature, sign(secret, headers['x-lead-timestamp'], rawBody));\n}\n\nconst EMAIL = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]{2,}$/;\nconst LIMITS = { name: 120, email: 254, phone: 40, company: 120, message: 2000, budget: 20, source: 60, submissionId: 64 };\n\nfunction clean(value, max) {\n  if (typeof value !== 'string' && typeof value !== 'number') return '';\n  return String(value).replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\n/** Returns the E.164 form, or '' when the input cannot be a phone number. */\nfunction toE164(input, countryCode) {\n  const text = String(input).trim();\n  if (!/^\\+?[\\d\\s().-]+$/.test(text)) return '';\n  let digits = text.replace(/\\D/g, '');\n  if (!text.startsWith('+')) {\n    if (digits.startsWith('00')) digits = digits.slice(2);\n    else if (digits.startsWith('0')) digits = countryCode + digits.slice(1);\n    else if (!(digits.startsWith(countryCode) && digits.length > 10)) digits = countryCode + digits;\n  }\n  return /^[1-9]\\d{7,14}$/.test(digits) ? '+' + digits : '';\n}\n\n/**\n * @param {Record<string, unknown>} body\n * @returns {{lead: Record<string, string>, errors: string[]}}\n */\nfunction parseLead(body, { defaultCountryCode }) {\n  const lead = Object.fromEntries(Object.entries(LIMITS).map(([field, max]) => [field, clean(body?.[field], max)]));\n  const errors = [];\n  if (!lead.name) errors.push('name is required');\n  lead.email = lead.email.toLowerCase();\n  if (lead.email && !EMAIL.test(lead.email)) errors.push('email is invalid');\n  if (lead.phone) {\n    lead.phone = toE164(lead.phone, defaultCountryCode);\n    if (!lead.phone) errors.push('phone is invalid');\n  }\n  if (!lead.email && !lead.phone && !errors.includes('phone is invalid')) errors.push('email or phone is required');\n  return { lead, errors };\n}\n\nconst config = $('Config').first().json;\nconst { headers, body } = $('Webhook').first().json;\nconst rawBody = $input.first().binary?.data ? await this.helpers.getBinaryDataBuffer(0, 'data') : Buffer.alloc(0);\n\nconst reject = (httpStatus, response) => [{ json: { ok: false, httpStatus, response } }];\n\nif (!isAuthorized({ headers, rawBody, key: $env.LEAD_WEBHOOK_KEY, secret: $env.LEAD_HMAC_SECRET })) {\n  return reject(401, { status: 'unauthorized' });\n}\n// Bots get the same answer as a success so they do not retry.\nif (clean(body?.[config.honeypotField], 200)) return reject(200, { status: 'received' });\n\nconst { lead, errors } = parseLead(body, config);\nif (errors.length) return reject(422, { status: 'invalid', errors });\n\nlead.submissionId ||= randomUUID();\nreturn [{ json: { ok: true, lead } }];\n"
+      }
+    },
+    {
+      "id": "accepted-",
+      "name": "Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "load-leads",
+      "name": "Load leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "operation": "read",
+        "options": {},
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets (replace)"
+        }
+      }
+    },
+    {
+      "id": "prepare-record",
+      "name": "Prepare record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { randomUUID } = require('crypto');\nfunction findDuplicate(rows, lead) {\n  return rows.find(\n    (row) =>\n      (lead.email && String(row.email).toLowerCase() === lead.email) ||\n      (lead.phone && String(row.phone).replace(/^'/, '') === lead.phone),\n  );\n}\n\n/**\n * Builds the row to write. A row that was saved but never notified is notified again,\n * so replaying a failed submission finishes the job without duplicating it.\n */\nfunction buildRow({ existing, lead, score, tier, now, id }) {\n  const { submissionId, ...fields } = lead;\n  if (!existing) {\n    const row = {\n      id, ...fields, score, tier, status: 'new', notes: '',\n      createdAt: now, updatedAt: now, lastContactedAt: '', notified: 'false', submissionId,\n    };\n    return { row, action: 'create', notify: true };\n  }\n  const filled = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== ''));\n  const replay = existing.submissionId === submissionId;\n  const note = `${now.slice(0, 10)} resubmitted${lead.message ? `: ${lead.message}` : ''}`;\n  const row = {\n    ...existing, ...filled,\n    score: Math.max(Number(existing.score) || 0, score),\n    tier: score > (Number(existing.score) || 0) ? tier : existing.tier,\n    notes: replay ? existing.notes : [existing.notes, note].filter(Boolean).join('\\n'),\n    updatedAt: now, submissionId,\n  };\n  return { row, action: 'update', notify: String(existing.notified).toLowerCase() !== 'true' };\n}\n\nconst OPS = {\n  exists: (actual) => actual !== '',\n  notIn: (actual, list) => actual !== '' && !list.includes(actual),\n  containsAny: (actual, words) => words.some((word) => actual.toLowerCase().includes(word.toLowerCase())),\n  gte: (actual, min) => actual !== '' && Number(actual.replace(/[$,]/g, '')) >= min,\n};\n\nfunction scoreLead(lead, { rules, hot, warm }) {\n  const fields = { ...lead, emailDomain: (lead.email || '').split('@')[1] || '' };\n  const score = rules.reduce((sum, rule) => {\n    const match = OPS[rule.op];\n    if (!match) throw new Error(`Unknown scoring op: ${rule.op}`);\n    return match(String(fields[rule.field] ?? ''), rule.value) ? sum + rule.points : sum;\n  }, 0);\n  return { score, tier: score >= hot ? 'hot' : score >= warm ? 'warm' : 'cold' };\n}\n\n/** Stops user input from creating Slack links or mentions. */\nfunction escapeSlack(text) {\n  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction leadMessage(row) {\n  return [\n    `New ${row.tier} lead (score ${row.score}): ${row.name}${row.company ? ` - ${row.company}` : ''}`,\n    [row.email, row.phone].filter(Boolean).join(' | '),\n    row.message,\n  ].filter(Boolean).join('\\n');\n}\n\nconst config = $('Config').first().json;\nconst { lead } = $('Check request').first().json;\nconst items = $input.all().map((item) => item.json);\nconst rows = items[0]?.rows ?? items.filter((row) => row.id);\n\nconst { row, action, notify } = buildRow({\n  existing: findDuplicate(rows, lead),\n  lead,\n  ...scoreLead(lead, config.scoring),\n  now: new Date().toISOString(),\n  id: randomUUID(),\n});\nreturn [{ json: { ...row, _action: action, _notify: notify, _message: leadMessage(row), _slack: escapeSlack(leadMessage(row)) } }];\n"
+      }
+    },
+    {
+      "id": "use-llm-",
+      "name": "Use LLM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c",
+              "leftValue": "={{ $('Config').first().json.llm.enabled && $json._action === 'create' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "llm-summary",
+      "name": "LLM summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        -20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.llm.url }}",
+        "options": {
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "authorization",
+              "value": "=Bearer {{ $env.LLM_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $('Config').first().json.llm.model, messages: [{ role: 'system', content: 'Summarise this sales enquiry in one sentence.' }, { role: 'user', content: $json.name + ' | ' + $json.company + ' | ' + $json.message }] }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "add-summary",
+      "name": "Add summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -20
+      ],
+      "parameters": {
+        "jsCode": "const EMAIL = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]{2,}$/;\nconst LIMITS = { name: 120, email: 254, phone: 40, company: 120, message: 2000, budget: 20, source: 60, submissionId: 64 };\n\nfunction clean(value, max) {\n  if (typeof value !== 'string' && typeof value !== 'number') return '';\n  return String(value).replace(/\\s+/g, ' ').trim().slice(0, max);\n}\n\n/** Returns the E.164 form, or '' when the input cannot be a phone number. */\nfunction toE164(input, countryCode) {\n  const text = String(input).trim();\n  if (!/^\\+?[\\d\\s().-]+$/.test(text)) return '';\n  let digits = text.replace(/\\D/g, '');\n  if (!text.startsWith('+')) {\n    if (digits.startsWith('00')) digits = digits.slice(2);\n    else if (digits.startsWith('0')) digits = countryCode + digits.slice(1);\n    else if (!(digits.startsWith(countryCode) && digits.length > 10)) digits = countryCode + digits;\n  }\n  return /^[1-9]\\d{7,14}$/.test(digits) ? '+' + digits : '';\n}\n\n/**\n * @param {Record<string, unknown>} body\n * @returns {{lead: Record<string, string>, errors: string[]}}\n */\nfunction parseLead(body, { defaultCountryCode }) {\n  const lead = Object.fromEntries(Object.entries(LIMITS).map(([field, max]) => [field, clean(body?.[field], max)]));\n  const errors = [];\n  if (!lead.name) errors.push('name is required');\n  lead.email = lead.email.toLowerCase();\n  if (lead.email && !EMAIL.test(lead.email)) errors.push('email is invalid');\n  if (lead.phone) {\n    lead.phone = toE164(lead.phone, defaultCountryCode);\n    if (!lead.phone) errors.push('phone is invalid');\n  }\n  if (!lead.email && !lead.phone && !errors.includes('phone is invalid')) errors.push('email or phone is required');\n  return { lead, errors };\n}\n\n/** Stops user input from creating Slack links or mentions. */\nfunction escapeSlack(text) {\n  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction leadMessage(row) {\n  return [\n    `New ${row.tier} lead (score ${row.score}): ${row.name}${row.company ? ` - ${row.company}` : ''}`,\n    [row.email, row.phone].filter(Boolean).join(' | '),\n    row.message,\n  ].filter(Boolean).join('\\n');\n}\n\nconst data = $('Prepare record').first().json;\nconst summary = clean($input.first().json.choices?.[0]?.message?.content, 500);\nif (!summary) return [{ json: data }];\nreturn [{ json: { ...data, notes: [data.notes, `AI summary: ${summary}`].filter(Boolean).join('\\n'), _message: `${data._message}\\nSummary: ${summary}`, _slack: `${data._slack}\\nSummary: ${escapeSlack(summary)}` } }];\n"
+      }
+    },
+    {
+      "id": "final-record",
+      "name": "Final record",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        0,
+        340
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "save-lead",
+      "name": "Save lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        340
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets (replace)"
+        }
+      }
+    },
+    {
+      "id": "should-notify-",
+      "name": "Should notify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        460,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c",
+              "leftValue": "={{ $('Final record').first().json._notify }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "email-channel-",
+      "name": "Email channel?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        700,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c",
+              "leftValue": "={{ $('Config').first().json.notifyChannel === 'email' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "send-email",
+      "name": "Send email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        920,
+        240
+      ],
+      "parameters": {
+        "fromEmail": "={{ $('Config').first().json.notifyEmailFrom }}",
+        "toEmail": "={{ $('Config').first().json.notifyEmailTo }}",
+        "subject": "=New lead",
+        "emailFormat": "text",
+        "text": "={{ $('Final record').first().json._message }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_ME",
+          "name": "SMTP (replace)"
+        }
+      }
+    },
+    {
+      "id": "send-slack",
+      "name": "Send Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        920,
+        420
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#leads"
+        },
+        "text": "={{ $('Final record').first().json._slack }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_ME",
+          "name": "Slack (replace)"
+        }
+      }
+    },
+    {
+      "id": "notified-flag",
+      "name": "Notified flag",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        340
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { id: $('Final record').first().json.id, notified: 'true' } }];\n"
+      }
+    },
+    {
+      "id": "mark-notified",
+      "name": "Mark notified",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1580,
+        340
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets (replace)"
+        }
+      }
+    },
+    {
+      "id": "respond-saved",
+      "name": "Respond saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1820,
+        340
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $('Final record').first().json._action === 'create' ? 'created' : 'updated', id: $('Final record').first().json.id }) }}",
+        "options": {
+          "responseCode": "={{ $('Final record').first().json._action === 'create' ? 201 : 200 }}"
+        }
+      }
+    },
+    {
+      "id": "respond-rejected",
+      "name": "Respond rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        680
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}"
+        }
+      }
+    },
+    {
+      "id": "respond-queued",
+      "name": "Respond queued",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        700
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"queued\" }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "park-lead",
+      "name": "Park lead",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        700
+      ],
+      "parameters": {
+        "errorMessage": "={{ 'PARK_LEAD:' + JSON.stringify($('Check request').first().json.lead) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accepted?": {
+      "main": [
+        [
+          {
+            "node": "Load leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load leads": {
+      "main": [
+        [
+          {
+            "node": "Load failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load failed?": {
+      "main": [
+        [
+          {
+            "node": "Respond queued",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare record": {
+      "main": [
+        [
+          {
+            "node": "Use LLM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use LLM?": {
+      "main": [
+        [
+          {
+            "node": "LLM summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Final record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM summary": {
+      "main": [
+        [
+          {
+            "node": "Add summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add summary": {
+      "main": [
+        [
+          {
+            "node": "Final record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final record": {
+      "main": [
+        [
+          {
+            "node": "Save lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save lead": {
+      "main": [
+        [
+          {
+            "node": "Should notify?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should notify?": {
+      "main": [
+        [
+          {
+            "node": "Email channel?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email channel?": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "Notified flag",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Slack": {
+      "main": [
+        [
+          {
+            "node": "Notified flag",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notified flag": {
+      "main": [
+        [
+          {
+            "node": "Mark notified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark notified": {
+      "main": [
+        [
+          {
+            "node": "Respond saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond queued": {
+      "main": [
+        [
+          {
+            "node": "Park lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "leadErrorHandler"
+  },
+  "pinData": {},
+  "active": false
+}
